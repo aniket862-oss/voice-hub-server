@@ -16,6 +16,63 @@ const PUBLIC_DIR = path.join(__dirname, "public");
 const store = new VoiceHubStore(DATA_DIR);
 const jwtSecret = getJwtSecret(DATA_DIR);
 
+// Cached short-lived TURN ICE credentials (keeps Turnix API quota safe)
+let iceCache = { expiresAtMs: 0, payload: null };
+
+async function getIceServersResponse() {
+  const defaultStun = [
+    { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }
+  ];
+
+  // Option 1: Turnix.io dynamic TURN credentials via TURNIX_API_TOKEN env var
+  const turnixToken = String(process.env.TURNIX_API_TOKEN || "").trim();
+  if (turnixToken) {
+    if (iceCache.payload && Date.now() < iceCache.expiresAtMs) {
+      return iceCache.payload;
+    }
+    try {
+      const resp = await fetch("https://turnix.io/api/v1/credentials/ice", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${turnixToken}`,
+          "Content-Type": "application/json"
+        }
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+          const payload = {
+            iceServers: data.iceServers,
+            source: "turnix",
+            expiresAt: data.expiresAt || null
+          };
+          const parsedExp = data.expiresAt ? Date.parse(data.expiresAt) : NaN;
+          const ttlMs = Number.isFinite(parsedExp)
+            ? Math.max(60_000, Math.min(10 * 60_000, parsedExp - Date.now() - 5 * 60_000))
+            : 5 * 60_000;
+          iceCache = { expiresAtMs: Date.now() + ttlMs, payload };
+          return payload;
+        }
+      } else {
+        console.warn("Turnix ICE request failed:", resp.status);
+      }
+    } catch (err) {
+      console.warn("Turnix ICE fetch error:", err?.message || err);
+    }
+  }
+
+  // Option 2: Static TURN credentials via TURN_URL / TURN_USERNAME / TURN_CREDENTIAL
+  const turnUrl = String(process.env.TURN_URL || "").trim();
+  if (turnUrl) {
+    const entry = { urls: turnUrl.split(",").map((s) => s.trim()).filter(Boolean) };
+    if (process.env.TURN_USERNAME) entry.username = String(process.env.TURN_USERNAME);
+    if (process.env.TURN_CREDENTIAL) entry.credential = String(process.env.TURN_CREDENTIAL);
+    return { iceServers: [...defaultStun, entry], source: "turn-static" };
+  }
+
+  return { iceServers: defaultStun, source: "stun" };
+}
+
 // Active WebSocket clients (supports multiple devices per user)
 const clients = new Set();
 
@@ -315,6 +372,12 @@ export function createVoiceHubServer() {
           );
           store.save();
           return sendJson(res, 200, { ok: true });
+        }
+
+        // --- WebRTC ICE / TURN Servers (keeps API token safely on server) ---
+        if (req.method === "GET" && pathname === "/api/ice-servers") {
+          const ice = await getIceServersResponse();
+          return sendJson(res, 200, ice);
         }
 
         // --- Servers ---
