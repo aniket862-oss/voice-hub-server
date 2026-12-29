@@ -1,0 +1,14 @@
+{
+  "name": "voicehub-server",
+  "version": "1.0.0",
+  "description": "Zero-dependency Discord-style REST + WebSocket + WebRTC signaling backend for VoiceHub Android app",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/verify.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

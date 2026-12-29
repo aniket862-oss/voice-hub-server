@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>VoiceHub — Live Server Console</title>
+  <style>
+    :root { --rail:#1e1f22; --side:#2b2d31; --chat:#313338; --inp:#383a40; --blurple:#5865f2; --green:#23a55a; --red:#da373c; --txt:#dbdee1; --bright:#f2f3f5; --muted:#949ba4; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--rail); color:var(--txt); height:100vh; display:flex; }
+    button { cursor:pointer; border:none; border-radius:8px; font-weight:600; }
+    input { background:var(--inp); border:1px solid #3f4147; color:var(--bright); border-radius:8px; padding:10px 12px; outline:none; }
+    input:focus { border-color:var(--blurple); }
+    #auth { margin:auto; background:var(--side); padding:28px; border-radius:14px; width:360px; display:flex; flex-direction:column; gap:12px; box-shadow:0 12px 32px rgba(0,0,0,.45); }
+    #app { display:none; width:100%; height:100vh; }
+    .rail { width:72px; background:var(--rail); padding:12px 0; display:flex; flex-direction:column; align-items:center; gap:10px; overflow-y:auto; }
+    .srv-btn { width:48px; height:48px; border-radius:24px; background:var(--chat); color:#fff; font-size:14px; transition:.15s; }
+    .srv-btn.active { border-radius:16px; }
+    .side { width:240px; background:var(--side); display:flex; flex-direction:column; }
+    .side-hdr { padding:14px 16px; font-weight:700; color:var(--bright); border-bottom:1px solid #3f4147; display:flex; justify-content:space-between; align-items:center; }
+    .invite { font-size:11px; color:var(--muted); padding:6px 16px; background:#232428; }
+    .ch-list { flex:1; overflow-y:auto; padding:10px; }
+    .ch-sec { font-size:11px; font-weight:700; color:var(--muted); margin:10px 6px 4px; }
+    .ch-item { padding:8px 10px; border-radius:6px; cursor:pointer; display:flex; justify-content:space-between; align-items:center; }
+    .ch-item:hover, .ch-item.active { background:#404249; color:var(--bright); }
+    .vc-users { padding-left:24px; font-size:12px; color:var(--green); margin-bottom:4px; }
+    .user-bar { background:#1f2024; padding:10px 12px; display:flex; align-items:center; justify-content:space-between; font-size:13px; }
+    .main { flex:1; background:var(--chat); display:flex; flex-direction:column; }
+    .top { padding:14px 18px; border-bottom:1px solid #3f4147; font-weight:700; color:var(--bright); display:flex; justify-content:space-between; }
+    .msgs { flex:1; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:12px; }
+    .msg { display:flex; gap:10px; }
+    .av { width:36px; height:36px; border-radius:18px; background:var(--blurple); color:#fff; display:flex; align-items:center; justify-content:center; font-weight:700; flex-shrink:0; }
+    .composer { padding:12px 16px; display:flex; gap:10px; background:var(--side); }
+    .composer input { flex:1; }
+    .btn-primary { background:var(--blurple); color:#fff; padding:10px 16px; }
+    .btn-green { background:var(--green); color:#fff; padding:6px 10px; }
+    .btn-red { background:var(--red); color:#fff; padding:6px 10px; }
+    .err { color:#ff8a8a; font-size:13px; }
+  </style>
+</head>
+<body>
+  <div id="auth">
+    <h2 style="margin:0;color:var(--bright)">VoiceHub Live Server</h2>
+    <div style="font-size:13px;color:var(--muted)">Login ya naya account banakar Android app ke saath live chat test karein.</div>
+    <input id="username" placeholder="Username (signup ke liye)" />
+    <input id="email" type="email" placeholder="Email" />
+    <input id="password" type="password" placeholder="Password (min 6)" />
+    <div style="display:flex;gap:8px">
+      <button class="btn-primary" style="flex:1" onclick="doAuth('login')">Login</button>
+      <button class="btn-green" style="flex:1" onclick="doAuth('register')">Sign Up</button>
+    </div>
+    <div id="authErr" class="err"></div>
+  </div>
+
+  <div id="app">
+    <div class="rail" id="rail"></div>
+    <div class="side">
+      <div class="side-hdr">
+        <span id="srvTitle">Server</span>
+        <button class="btn-primary" style="padding:4px 8px;font-size:12px" onclick="createChannel()">+ Ch</button>
+      </div>
+      <div class="invite" id="srvInvite"></div>
+      <div class="ch-list" id="chList"></div>
+      <div class="user-bar">
+        <div><strong id="meName"></strong><div style="font-size:11px;color:var(--green)" id="wsStatus">Connecting...</div></div>
+        <button class="btn-red" onclick="logout()">Exit</button>
+      </div>
+    </div>
+    <div class="main">
+      <div class="top"><span id="chTitle"># general</span><span id="typing" style="font-size:12px;color:var(--muted)"></span></div>
+      <div class="msgs" id="msgs"></div>
+      <div class="composer">
+        <input id="draft" placeholder="Message bhejein..." onkeydown="if(event.key==='Enter')sendMsg()" oninput="sendTyping()" />
+        <button class="btn-primary" onclick="sendMsg()">Send</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+  let token = localStorage.getItem('vh_token') || '';
+  let me = null, servers = [], activeServerId = '', activeChannelId = '', ws = null, voiceId = null;
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      ...opts,
+      headers: { 'Content-Type':'application/json', ...(token ? { Authorization:`Bearer ${token}` } : {}), ...(opts.headers||{}) }
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Request failed');
+    return data;
+  }
+
+  async function doAuth(mode) {
+    document.getElementById('authErr').textContent = '';
+    try {
+      const body = {
+        email: document.getElementById('email').value,
+        password: document.getElementById('password').value,
+        ...(mode === 'register' ? { username: document.getElementById('username').value } : {})
+      };
+      const data = await api(`/api/auth/${mode}`, { method:'POST', body: JSON.stringify(body) });
+      token = data.token; me = data.user;
+      localStorage.setItem('vh_token', token);
+      await startApp();
+    } catch (e) { document.getElementById('authErr').textContent = e.message; }
+  }
+
+  function logout() {
+    localStorage.removeItem('vh_token'); token = ''; if (ws) ws.close();
+    location.reload();
+  }
+
+  async function startApp() {
+    if (!token) return;
+    try {
+      const meData = await api('/api/auth/me'); me = meData.user;
+      document.getElementById('auth').style.display = 'none';
+      document.getElementById('app').style.display = 'flex';
+      document.getElementById('meName').textContent = me.username;
+      const srvData = await api('/api/servers');
+      servers = srvData.servers;
+      if (servers.length) {
+        activeServerId = servers[0].id;
+        const firstText = servers[0].channels.find(c => c.type === 'TEXT') || servers[0].channels[0];
+        if (firstText) activeChannelId = firstText.id;
+      }
+      render();
+      if (activeChannelId) await loadMessages(activeChannelId);
+      connectWs();
+    } catch { logout(); }
+  }
+
+  function connectWs() {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(token)}`);
+    ws.onopen = () => document.getElementById('wsStatus').textContent = 'Live Connected';
+    ws.onclose = () => { document.getElementById('wsStatus').textContent = 'Offline'; setTimeout(connectWs, 2500); };
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'message:new' && msg.message.channelId === activeChannelId) appendMsg(msg.message);
+      if (msg.type === 'channel:created') {
+        const s = servers.find(x => x.id === msg.serverId);
+        if (s && !s.channels.some(c => c.id === msg.channel.id)) { s.channels.push(msg.channel); render(); }
+      }
+      if (msg.type === 'voice:update') {
+        const s = servers.find(x => x.id === msg.serverId);
+        if (s) {
+          s.channels.forEach(c => { if (c.type === 'VOICE') c.activeVoiceUsers = msg.rooms[c.id] || []; });
+          render();
+        }
+      }
+      if (msg.type === 'typing' && msg.channelId === activeChannelId) {
+        const el = document.getElementById('typing');
+        el.textContent = msg.isTyping ? `${msg.username} typing...` : '';
+        clearTimeout(window._tt);
+        window._tt = setTimeout(() => el.textContent = '', 2000);
+      }
+    };
+  }
+
+  function render() {
+    const rail = document.getElementById('rail');
+    rail.innerHTML = '';
+    servers.forEach(s => {
+      const b = document.createElement('button');
+      b.className = 'srv-btn' + (s.id === activeServerId ? ' active' : '');
+      b.style.background = s.id === activeServerId ? s.color : '#313338';
+      b.textContent = s.initials;
+      b.title = s.name;
+      b.onclick = () => {
+        activeServerId = s.id;
+        const fc = s.channels.find(c => c.type === 'TEXT') || s.channels[0];
+        activeChannelId = fc ? fc.id : '';
+        render(); if (activeChannelId) loadMessages(activeChannelId);
+      };
+      rail.appendChild(b);
+    });
+    const add = document.createElement('button');
+    add.className = 'srv-btn'; add.style.color = '#23a55a'; add.textContent = '+'; add.onclick = createServer;
+    rail.appendChild(add);
+
+    const join = document.createElement('button');
+    join.className = 'srv-btn'; join.style.fontSize = '11px'; join.textContent = 'JOIN'; join.onclick = joinServer;
+    rail.appendChild(join);
+
+    const srv = servers.find(s => s.id === activeServerId);
+    if (!srv) return;
+    document.getElementById('srvTitle').textContent = srv.name;
+    document.getElementById('srvInvite').textContent = `Invite Code: ${srv.inviteCode}`;
+    const list = document.getElementById('chList'); list.innerHTML = '';
+
+    const textChs = srv.channels.filter(c => c.type === 'TEXT');
+    if (textChs.length) {
+      const h = document.createElement('div'); h.className = 'ch-sec'; h.textContent = 'TEXT CHANNELS'; list.appendChild(h);
+      textChs.forEach(c => {
+        const d = document.createElement('div');
+        d.className = 'ch-item' + (c.id === activeChannelId ? ' active' : '');
+        d.textContent = `# ${c.name}`;
+        d.onclick = () => { activeChannelId = c.id; render(); loadMessages(c.id); };
+        list.appendChild(d);
+      });
+    }
+
+    const vcChs = srv.channels.filter(c => c.type === 'VOICE');
+    if (vcChs.length) {
+      const h = document.createElement('div'); h.className = 'ch-sec'; h.textContent = 'VOICE CHANNELS'; list.appendChild(h);
+      vcChs.forEach(c => {
+        const d = document.createElement('div'); d.className = 'ch-item';
+        const inHere = voiceId === c.id;
+        d.innerHTML = `<span>VC ${c.name}</span><span style="font-size:11px;color:${inHere ? '#da373c' : '#23a55a'}">${inHere ? 'Leave' : 'Join'}</span>`;
+        d.onclick = () => {
+          if (inHere) { voiceId = null; ws?.send(JSON.stringify({ type:'voice:leave' })); }
+          else { voiceId = c.id; ws?.send(JSON.stringify({ type:'voice:join', channelId:c.id })); }
+        };
+        list.appendChild(d);
+        (c.activeVoiceUsers || []).forEach(u => {
+          const uv = document.createElement('div'); uv.className = 'vc-users'; uv.textContent = `• ${u.username}`;
+          list.appendChild(uv);
+        });
+      });
+    }
+    const ch = srv.channels.find(c => c.id === activeChannelId);
+    document.getElementById('chTitle').textContent = ch ? `# ${ch.name}` : '#';
+  }
+
+  async function loadMessages(cid) {
+    const box = document.getElementById('msgs'); box.innerHTML = '';
+    const data = await api(`/api/channels/${cid}/messages?limit=100`);
+    data.messages.forEach(appendMsg);
+  }
+
+  function appendMsg(m) {
+    const box = document.getElementById('msgs');
+    const row = document.createElement('div'); row.className = 'msg';
+    const av = document.createElement('div'); av.className = 'av'; av.textContent = (m.authorName || '?')[0].toUpperCase();
+    const body = document.createElement('div');
+    const hdr = document.createElement('div');
+    hdr.innerHTML = `<strong style="color:${m.roleColor||'#fff'}">${esc(m.authorName)}</strong> <span style="font-size:10px;color:#949ba4">${esc(m.roleTag||'')}</span>`;
+    const txt = document.createElement('div'); txt.textContent = m.text;
+    body.appendChild(hdr); body.appendChild(txt);
+    row.appendChild(av); row.appendChild(body);
+    box.appendChild(row); box.scrollTop = box.scrollHeight;
+  }
+
+  function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+  function sendMsg() {
+    const inp = document.getElementById('draft');
+    const text = inp.value.trim();
+    if (!text || !activeChannelId) return;
+    inp.value = '';
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type:'message:send', channelId:activeChannelId, text }));
+    else api(`/api/channels/${activeChannelId}/messages`, { method:'POST', body: JSON.stringify({ text }) }).then(r => appendMsg(r.message));
+  }
+
+  function sendTyping() {
+    if (ws && ws.readyState === 1 && activeChannelId) ws.send(JSON.stringify({ type:'typing', channelId:activeChannelId, isTyping:true }));
+  }
+
+  async function createServer() {
+    const name = prompt('New server name:'); if (!name) return;
+    const d = await api('/api/servers', { method:'POST', body: JSON.stringify({ name }) });
+    servers.push(d.server); activeServerId = d.server.id; activeChannelId = d.server.channels[0].id;
+    render(); loadMessages(activeChannelId);
+  }
+
+  async function joinServer() {
+    const inviteCode = prompt('Invite code daalein:'); if (!inviteCode) return;
+    const d = await api('/api/servers/join', { method:'POST', body: JSON.stringify({ inviteCode }) });
+    if (!servers.some(s => s.id === d.server.id)) servers.push(d.server);
+    activeServerId = d.server.id; activeChannelId = d.server.channels[0]?.id || '';
+    render(); if (activeChannelId) loadMessages(activeChannelId);
+  }
+
+  async function createChannel() {
+    const name = prompt('Channel name:'); if (!name) return;
+    const type = (prompt('Type (TEXT ya VOICE):', 'TEXT') || 'TEXT').toUpperCase();
+    const d = await api(`/api/servers/${activeServerId}/channels`, { method:'POST', body: JSON.stringify({ name, type }) });
+    const s = servers.find(x => x.id === activeServerId);
+    if (s && !s.channels.some(c => c.id === d.channel.id)) s.channels.push(d.channel);
+    render();
+  }
+
+  if (token) startApp();
+</script>
+</body>
+</html>
